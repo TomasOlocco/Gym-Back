@@ -12,6 +12,7 @@ datasource db {
 // =====================
 
 enum Rubro {
+  gym
   lubricentro
   kiosco
   ropa
@@ -26,7 +27,7 @@ enum Plan {
 model Tenant {
   id                    Int       @id @default(autoincrement())
   nombre                String
-  rubro                 Rubro     @default(lubricentro)
+  rubro                 Rubro     @default(gym)
   plan                  Plan      @default(basico)
   colores               Json?     // { primary, secondary, accent }
   logoUrl               String?
