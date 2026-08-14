@@ -1,0 +1,846 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =====================
+// Multi-Tenant
+// =====================
+
+enum Rubro {
+  lubricentro
+  kiosco
+  ropa
+}
+
+enum Plan {
+  basico
+  pro
+  full
+}
+
+model Tenant {
+  id                    Int       @id @default(autoincrement())
+  nombre                String
+  rubro                 Rubro     @default(lubricentro)
+  plan                  Plan      @default(basico)
+  colores               Json?     // { primary, secondary, accent }
+  logoUrl               String?
+  activo                Boolean   @default(true)
+  onboardingCompletado  Boolean   @default(false)
+  creadoEn              DateTime  @default(now())
+
+  // Relaciones con todos los modelos
+  categorias            Categoria[]
+  productos             Producto[]
+  clientes              Cliente[]
+  ventas                Venta[]
+  empleados             Empleado[]
+  proveedores           Proveedor[]
+  pedidos               Pedido[]
+  cajas                 Caja[]
+  cheques               Cheque[]
+  facturas              Factura[]
+  gastosFijos           GastoFijo[]
+  tareas                Tarea[]
+  registrosActividad    RegistroActividad[]
+  appConfigs            AppConfig[]
+  onboardingProgress    OnboardingProgress[]
+  listasPrecios         ListaPrecios[]
+  vehiculos             Vehiculo[]
+  turnos                Turno[]
+  ordenesTrabajo        OrdenTrabajo[]
+  lotesProducto         LoteProducto[]
+  historialProveedor    HistorialProveedor[]
+  sucursales            Sucursal[]
+}
+
+model Categoria {
+  id        Int        @id @default(autoincrement())
+  nombre    String
+  tenantId  Int?
+  tenant    Tenant?    @relation(fields: [tenantId], references: [id])
+  productos Producto[]
+}
+
+model Producto {
+  id          Int             @id @default(autoincrement())
+  nombre      String
+  precio      Float
+  precioCompra Float?
+  stock       Int
+  descripcion String?
+  codigoBarras String?       @unique
+  perecedero  Boolean         @default(false)
+  fechaVencimiento DateTime?
+  // Fraccionable
+  esFraccionable    Boolean   @default(false)
+  unidadMedida      String?
+  stockDecimal      Float?
+  precioVentaUnitario Float?
+  categoriaId Int
+  categoria   Categoria       @relation(fields: [categoriaId], references: [id], onDelete: Cascade)
+  tenantId    Int?
+  tenant      Tenant?         @relation(fields: [tenantId], references: [id])
+  movimientos StockMovement[]
+  ventaItems  VentaItem[]
+  pedidoItems PedidoItem[]
+  historialPrecios HistorialPrecio[]
+  proveedores ProveedorProducto[]
+  precios     ProductoPrecio[]
+  variantes   VarianteProducto[]
+  lotes       LoteProducto[]
+}
+
+model StockMovement {
+  id            Int      @id @default(autoincrement())
+  productId     Int
+  producto      Producto @relation(fields: [productId], references: [id], onDelete: Cascade)
+  previousStock Float
+  newStock      Float
+  difference    Float
+  tipo          String?  // "compra" | "venta" | "ajuste" | null (legacy)
+  sucursalId    Int?
+  precioCompra  Float?   // precio unitario de compra (solo en tipo=compra)
+  precioVenta   Float?   // precio unitario de venta (solo en tipo=venta)
+  date          DateTime @default(now())
+  @@index([date])
+  @@index([tipo])
+}
+
+// =====================
+// Sistema de Clientes, Ventas y Cuentas Pendientes
+// =====================
+
+model Cliente {
+  id             Int             @id @default(autoincrement())
+  nombre         String
+  apellido       String?
+  telefono       String?
+  listaPreciosId Int?
+  listaPrecios   ListaPrecios?   @relation(fields: [listaPreciosId], references: [id])
+  createdAt      DateTime        @default(now())
+  tenantId       Int?
+  tenant         Tenant?         @relation(fields: [tenantId], references: [id])
+  ventas         Venta[]
+  pagosRecibidos PagoRecibido[]
+  cheques        Cheque[]
+  vehiculos      Vehiculo[]
+}
+
+model Venta {
+  id             Int         @id @default(autoincrement())
+  clienteId      Int?
+  cliente        Cliente?    @relation(fields: [clienteId], references: [id], onDelete: Cascade)
+  vehiculoId     Int?
+  vehiculo       Vehiculo?   @relation(fields: [vehiculoId], references: [id])
+  fecha          DateTime    @default(now())
+  total          Float
+  cantidadCuotas Int         @default(1)
+  tipoPago       String      @default("efectivo")
+  sucursalId     Int?
+  tenantId       Int?
+  tenant         Tenant?     @relation(fields: [tenantId], references: [id])
+  items          VentaItem[]
+  cuotas         Cuota[]
+  factura        Factura?
+  cheques        Cheque[]
+
+  @@index([fecha])
+  @@index([clienteId])
+}
+
+model VentaItem {
+  id               Int               @id @default(autoincrement())
+  ventaId          Int
+  venta            Venta             @relation(fields: [ventaId], references: [id], onDelete: Cascade)
+  productoId       Int?
+  producto         Producto?         @relation(fields: [productoId], references: [id])
+  varianteId       Int?
+  variante         VarianteProducto? @relation(fields: [varianteId], references: [id])
+  cantidad         Int
+  cantidadDecimal  Float?
+  precioUnitario   Float
+  subtotal         Float
+  // Items de servicio (sin producto en inventario)
+  esServicio       Boolean           @default(false)
+  descripcionServicio String?
+}
+
+model Cuota {
+  id          Int       @id @default(autoincrement())
+  ventaId     Int
+  venta       Venta     @relation(fields: [ventaId], references: [id], onDelete: Cascade)
+  numeroCuota Int
+  monto       Float
+  pagada      Boolean   @default(false)
+  fechaPago   DateTime?
+
+  @@index([ventaId, pagada])
+  @@index([pagada])
+}
+
+// =====================
+// Pagos recibidos via MercadoPago (alertas)
+// =====================
+
+model PagoRecibido {
+  id              Int      @id @default(autoincrement())
+  clienteId       Int
+  cliente         Cliente  @relation(fields: [clienteId], references: [id], onDelete: Cascade)
+  monto           Float
+  mercadopagoId   String   @unique
+  estado          String   // approved, pending, rejected
+  cuotasPagadas   Int      @default(0)
+  detalle         String?  // descripcion de que cuotas se pagaron
+  leido           Boolean  @default(false)
+  createdAt       DateTime @default(now())
+}
+
+// =====================
+// Pedidos a mayorista (reposicion de stock)
+// =====================
+
+model Pedido {
+  id        Int          @id @default(autoincrement())
+  fecha     DateTime     @default(now())
+  estado    String       @default("pendiente")
+  tenantId  Int?
+  tenant    Tenant?      @relation(fields: [tenantId], references: [id])
+  items     PedidoItem[]
+}
+
+model PedidoItem {
+  id               Int      @id @default(autoincrement())
+  pedidoId         Int
+  pedido           Pedido   @relation(fields: [pedidoId], references: [id], onDelete: Cascade)
+  productoId       Int
+  producto         Producto @relation(fields: [productoId], references: [id])
+  cantidad         Int      // cantidad pedida
+  recibido         Boolean  @default(false)
+  cantidadRecibida Int?     // cantidad que llego
+  precioCompra     Float?   // precio pagado al mayorista
+}
+
+// =====================
+// Historial de cambios de precio
+// =====================
+
+model HistorialPrecio {
+  id             Int      @id @default(autoincrement())
+  productoId     Int
+  producto       Producto @relation(fields: [productoId], references: [id], onDelete: Cascade)
+  precioAnterior Float
+  precioNuevo    Float
+  campo          String   // "venta" | "compra"
+  motivo         String?  // "reposicion" | "edicion_manual" | "ajuste"
+  fecha          DateTime @default(now())
+
+  @@index([productoId, fecha])
+}
+
+// =====================
+// Proveedores
+// =====================
+
+model Proveedor {
+  id        Int                @id @default(autoincrement())
+  nombre    String
+  telefono  String?
+  email     String?
+  direccion String?
+  notas     String?
+  tenantId  Int?
+  tenant    Tenant?            @relation(fields: [tenantId], references: [id])
+  createdAt DateTime           @default(now())
+  productos ProveedorProducto[]
+  compras   CompraProveedor[]
+  lotes     LoteProducto[]
+  historial HistorialProveedor[]
+}
+
+model ProveedorProducto {
+  id           Int       @id @default(autoincrement())
+  proveedorId  Int
+  proveedor    Proveedor @relation(fields: [proveedorId], references: [id], onDelete: Cascade)
+  productoId   Int
+  producto     Producto  @relation(fields: [productoId], references: [id], onDelete: Cascade)
+  precioCompra Float?
+  ultimaCompra DateTime?
+
+  @@unique([proveedorId, productoId])
+}
+
+// =====================
+// Cuenta Corriente con Proveedores
+// =====================
+
+model CompraProveedor {
+  id           Int                   @id @default(autoincrement())
+  proveedorId  Int
+  proveedor    Proveedor             @relation(fields: [proveedorId], references: [id], onDelete: Cascade)
+  fecha        DateTime              @default(now())
+  nroRemito    String?               // número de remito/factura del proveedor
+  descripcion  String?
+  total        Float                 // monto total de la compra
+  saldo        Float                 // monto pendiente de pago (total - pagado)
+  estado       String                @default("pendiente") // pendiente | parcial | pagada
+  items        CompraProveedorItem[]
+  pagos        PagoProveedor[]
+  createdAt    DateTime              @default(now())
+}
+
+model CompraProveedorItem {
+  id             Int             @id @default(autoincrement())
+  compraId       Int
+  compra         CompraProveedor @relation(fields: [compraId], references: [id], onDelete: Cascade)
+  descripcion    String
+  cantidad       Float
+  precioUnitario Float
+  subtotal       Float
+}
+
+model PagoProveedor {
+  id          Int             @id @default(autoincrement())
+  compraId    Int
+  compra      CompraProveedor @relation(fields: [compraId], references: [id], onDelete: Cascade)
+  monto       Float
+  fecha       DateTime        @default(now())
+  metodo      String          @default("efectivo") // efectivo | transferencia | cheque
+  referencia  String?         // nro de transferencia, cheque, etc.
+  notas       String?
+  createdAt   DateTime        @default(now())
+}
+
+// =====================
+// Facturación Electrónica (ARCA / AFIP)
+// =====================
+
+model Factura {
+  id                  Int           @id @default(autoincrement())
+  ventaId             Int?          @unique
+  venta               Venta?        @relation(fields: [ventaId], references: [id])
+  tenantId            Int?
+  tenant              Tenant?       @relation(fields: [tenantId], references: [id])
+
+  // Datos del comprobante
+  tipoComprobante     Int           // 1=Factura A, 6=Factura B, 11=Factura C, 3=NC A, 8=NC B, 13=NC C
+  puntoVenta          Int
+  numeroComprobante   Int
+
+  // ARCA / AFIP
+  cae                 String?
+  caeFchVto           String?       // Formato YYYYMMDD
+  estado              String        @default("borrador") // borrador, autorizada, rechazada
+
+  // Receptor
+  tipoDocReceptor     Int           // 80=CUIT, 86=CUIL, 96=DNI, 99=Sin identificar
+  nroDocReceptor      String
+  razonSocialReceptor String?
+  condicionIVAReceptor Int          @default(5) // 1=RI, 4=Exento, 5=CF, 6=Monotrib
+
+  // Concepto
+  concepto            Int           @default(1) // 1=Productos, 2=Servicios, 3=Productos y Servicios
+
+  // Montos
+  importeNeto         Float
+  importeIVA          Float         @default(0)
+  importeTotal        Float
+
+  // Servicio (solo cuando concepto = 2 o 3)
+  fechaServDesde      DateTime?
+  fechaServHasta      DateTime?
+  fechaVtoPago        DateTime?
+
+  observaciones       String?
+  facturaOrigenId     Int?          // ID de la factura original (para NCs)
+  fecha               DateTime      @default(now())
+  items               FacturaItem[]
+  createdAt           DateTime      @default(now())
+}
+
+model FacturaItem {
+  id              Int      @id @default(autoincrement())
+  facturaId       Int
+  factura         Factura  @relation(fields: [facturaId], references: [id], onDelete: Cascade)
+  descripcion     String
+  cantidad        Float
+  precioUnitario  Float
+  bonificacion    Float    @default(0)
+  subtotal        Float
+  alicuotaIVA     Float    @default(21)  // 0, 2.5, 5, 10.5, 21, 27
+  importeIVA      Float    @default(0)
+}
+
+// =====================
+// Empleados
+// =====================
+
+model Empleado {
+  id           Int      @id @default(autoincrement())
+  nombre       String
+  apellido     String?
+  telefono     String?
+  rol          String   @default("empleado")
+  funcion      String?
+  sueldo       Float    @default(0)
+  fechaIngreso DateTime @default(now())
+  activo       Boolean  @default(true)
+  email        String?  @unique
+  password     String?
+  sucursalId   Int?
+  tenantId     Int?
+  tenant       Tenant?  @relation(fields: [tenantId], references: [id])
+  createdAt    DateTime @default(now())
+}
+
+// =====================
+// Auth / PINs de seguridad
+// =====================
+
+model AppConfig {
+  id    Int    @id @default(autoincrement())
+  clave String @unique
+  valor String
+  tenantId Int?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id])
+}
+
+// =====================
+// Caja (Apertura / Cierre)
+// =====================
+
+model Caja {
+  id                    Int       @id @default(autoincrement())
+  estado                String    @default("abierta")
+  cajero                String?
+  sucursalId            Int?
+  tenantId              Int?
+  tenant                Tenant?   @relation(fields: [tenantId], references: [id])
+
+  // Apertura
+  montoApertura         Float     // efectivo inicial (fondo de caja)
+  observacionesApertura String?
+  fechaApertura         DateTime  @default(now())
+
+  // Cierre
+  fechaCierre           DateTime?
+  montoCierreEfectivo   Float?    // efectivo contado físicamente
+  montoCierreTarjeta    Float?    // vouchers de tarjeta
+  montoCierreMP         Float?    // MercadoPago / transferencias
+  montoCierreCheques    Float?    // cheques recibidos
+  montoCierreOtros      Float?    // otros medios
+
+  // Sistema - calculados
+  ventasEfectivo        Float?    // ventas en efectivo según sistema
+  ventasTarjeta         Float?    // ventas con tarjeta según sistema
+  ventasMP              Float?    // ventas por MP según sistema
+  ventasTotal           Float?    // total vendido según sistema
+  cantidadVentas        Int?      // cantidad de ventas del turno
+
+  // Diferencia
+  diferencia            Float?    // (contado total) - (esperado total)
+  observacionesCierre   String?
+
+  createdAt             DateTime  @default(now())
+}
+
+// =====================
+// Cheques
+// =====================
+
+model Cheque {
+  id               Int       @id @default(autoincrement())
+  tipo             String
+  numero           String
+  banco            String
+  sucursal         String?
+  fechaEmision     DateTime
+  fechaVencimiento DateTime
+  monto            Float
+  emisor           String?
+  cuit             String?
+  estado           String    @default("cartera")
+  motivo           String?
+  endosadoA        String?
+  depositadoEn     String?
+  fechaCambioEstado DateTime?
+  clienteId        Int?
+  cliente          Cliente?  @relation(fields: [clienteId], references: [id])
+  ventaId          Int?
+  venta            Venta?    @relation(fields: [ventaId], references: [id])
+  observaciones    String?
+  tenantId         Int?
+  tenant           Tenant?   @relation(fields: [tenantId], references: [id])
+  createdAt        DateTime  @default(now())
+
+  @@index([estado])
+  @@index([fechaVencimiento])
+}
+
+// =====================
+// Tareas del día
+// =====================
+
+model Tarea {
+  id          Int       @id @default(autoincrement())
+  titulo      String
+  descripcion String?
+  prioridad   String    @default("normal")
+  completada  Boolean   @default(false)
+  fecha       DateTime  @default(now())
+  creadaPor   String?
+  asignadaA   String?
+  completadaAt DateTime?
+  tenantId    Int?
+  tenant      Tenant?   @relation(fields: [tenantId], references: [id])
+  createdAt   DateTime  @default(now())
+}
+
+// =====================
+// Gastos Fijos Mensuales
+// =====================
+
+model GastoFijo {
+  id          Int       @id @default(autoincrement())
+  concepto    String
+  monto       Float
+  categoria   String    @default("general")
+  tipo        String    @default("fijo")
+  activo      Boolean   @default(true)
+  notas       String?
+  tenantId    Int?
+  tenant      Tenant?   @relation(fields: [tenantId], references: [id])
+  createdAt   DateTime  @default(now())
+  historial   HistorialGastoFijo[]
+}
+
+// =====================
+// Historial de montos de gastos variables
+// =====================
+
+model HistorialGastoFijo {
+  id          Int       @id @default(autoincrement())
+  gastoFijoId Int
+  monto       Float
+  fecha       DateTime  @default(now())
+  gastoFijo   GastoFijo @relation(fields: [gastoFijoId], references: [id], onDelete: Cascade)
+}
+
+// =====================
+// Egresos Reales (gastos y sueldos efectivamente pagados)
+// =====================
+
+model EgresoReal {
+  id          Int       @id @default(autoincrement())
+  concepto    String                         // descripción del egreso
+  monto       Float
+  categoria   String    @default("gasto_fijo") // "gasto_fijo" | "sueldo" | "otro"
+  metodo      String    @default("efectivo")   // "efectivo" | "transferencia" | "cheque" | "otro"
+  fecha       DateTime  @default(now())
+  referencia  String?                        // nro de transferencia, etc.
+  notas       String?
+  gastoFijoId Int?                           // relación opcional con GastoFijo de origen
+  empleadoId  Int?                           // relación opcional con Empleado (para sueldos)
+  createdAt   DateTime  @default(now())
+}
+
+// =====================
+// Registro de actividad de empleados
+// =====================
+
+model RegistroActividad {
+  id          Int       @id @default(autoincrement())
+  accion      String
+  detalle     String?
+  usuario     String?
+  rol         String?
+  ip          String?
+  metadata    String?
+  tenantId    Int?
+  tenant      Tenant?   @relation(fields: [tenantId], references: [id])
+  createdAt   DateTime  @default(now())
+
+  @@index([createdAt])
+  @@index([accion])
+}
+
+// =====================
+// Variantes de Producto (Rubro Ropa)
+// =====================
+
+enum Genero {
+  femenino
+  masculino
+  bebe
+  unisex
+}
+
+enum TipoMovSKU {
+  ingreso
+  venta
+  ajuste
+  devolucion
+}
+
+model VarianteProducto {
+  id           Int       @id @default(autoincrement())
+  productoId   Int
+  producto     Producto  @relation(fields: [productoId], references: [id], onDelete: Cascade)
+  talle        String
+  color        String
+  genero       Genero    @default(unisex)
+  stock        Int       @default(0)
+  codigoBarras String?   @unique
+  createdAt    DateTime  @default(now())
+  ventaItems   VentaItem[]
+  historial    HistorialSKU[]
+
+  @@index([productoId])
+}
+
+model HistorialSKU {
+  id          Int              @id @default(autoincrement())
+  tenantId    Int?
+  varianteId  Int
+  variante    VarianteProducto @relation(fields: [varianteId], references: [id], onDelete: Cascade)
+  tipo        TipoMovSKU
+  cantidad    Int
+  fecha       DateTime         @default(now())
+  notas       String?
+
+  @@index([varianteId, fecha])
+}
+
+// =====================
+// Vehículos (Rubro Lubricentro)
+// =====================
+
+model Vehiculo {
+  id        Int            @id @default(autoincrement())
+  tenantId  Int?
+  tenant    Tenant?        @relation(fields: [tenantId], references: [id])
+  clienteId Int
+  cliente   Cliente        @relation(fields: [clienteId], references: [id], onDelete: Cascade)
+  patente   String
+  marca     String?
+  modelo    String?
+  anio      Int?
+  km        Int?
+  notas     String?
+  createdAt DateTime       @default(now())
+  ordenes   OrdenTrabajo[]
+  turnos    Turno[]
+  ventas    Venta[]
+
+  @@index([clienteId])
+  @@index([patente])
+}
+
+// =====================
+// Turnos / Agenda (Rubro Lubricentro)
+// =====================
+
+enum EstadoTurno {
+  pendiente
+  en_curso
+  completado
+  cancelado
+}
+
+model Turno {
+  id          Int         @id @default(autoincrement())
+  tenantId    Int?
+  tenant      Tenant?     @relation(fields: [tenantId], references: [id])
+  clienteId   Int
+  vehiculoId  Int?
+  vehiculo    Vehiculo?   @relation(fields: [vehiculoId], references: [id])
+  empleadoId  Int?
+  fecha       DateTime
+  duracionMin Int         @default(30)
+  estado      EstadoTurno @default(pendiente)
+  descripcion String?
+  notas       String?
+  createdAt   DateTime    @default(now())
+  orden       OrdenTrabajo?
+
+  @@index([fecha])
+  @@index([estado])
+}
+
+// =====================
+// Órdenes de Trabajo (Rubro Lubricentro)
+// =====================
+
+enum EstadoOrden {
+  abierta
+  en_proceso
+  completada
+}
+
+model OrdenTrabajo {
+  id            Int         @id @default(autoincrement())
+  tenantId      Int?
+  tenant        Tenant?     @relation(fields: [tenantId], references: [id])
+  turnoId       Int?        @unique
+  turno         Turno?      @relation(fields: [turnoId], references: [id])
+  clienteId     Int
+  vehiculoId    Int?
+  vehiculo      Vehiculo?   @relation(fields: [vehiculoId], references: [id])
+  estado        EstadoOrden @default(abierta)
+  items         Json?
+  totalManoObra Float       @default(0)
+  total         Float       @default(0)
+  creadaEn      DateTime    @default(now())
+
+  @@index([clienteId])
+  @@index([estado])
+}
+
+// =====================
+// Onboarding
+// =====================
+
+model OnboardingProgress {
+  id          Int       @id @default(autoincrement())
+  tenantId    Int
+  tenant      Tenant    @relation(fields: [tenantId], references: [id])
+  pasoActual  Int       @default(1)
+  completado  Boolean   @default(false)
+  metadata    Json?
+  creadoEn    DateTime  @default(now())
+}
+
+// =====================
+// Lotes de Producto (Perecederos — rubro kiosco)
+// =====================
+
+enum TipoMovProv {
+  ingreso
+  devolucion
+}
+
+model LoteProducto {
+  id               Int       @id @default(autoincrement())
+  tenantId         Int
+  tenant           Tenant    @relation(fields: [tenantId], references: [id])
+  productoId       Int
+  producto         Producto  @relation(fields: [productoId], references: [id], onDelete: Cascade)
+  proveedorId      Int?
+  proveedor        Proveedor? @relation(fields: [proveedorId], references: [id])
+  cantidad         Int
+  fechaVencimiento DateTime
+  precioCompra     Float?
+  fechaIngreso     DateTime  @default(now())
+  activo           Boolean   @default(true)
+
+  @@index([productoId, activo])
+  @@index([fechaVencimiento])
+  @@index([tenantId])
+}
+
+model HistorialProveedor {
+  id          Int         @id @default(autoincrement())
+  tenantId    Int
+  tenant      Tenant      @relation(fields: [tenantId], references: [id])
+  proveedorId Int
+  proveedor   Proveedor   @relation(fields: [proveedorId], references: [id], onDelete: Cascade)
+  productoId  Int
+  loteId      Int?
+  tipo        TipoMovProv @default(ingreso)
+  cantidad    Int
+  fecha       DateTime    @default(now())
+
+  @@index([proveedorId, fecha])
+  @@index([tenantId])
+}
+
+// =====================
+// Sucursales
+// =====================
+
+model Sucursal {
+  id        Int      @id @default(autoincrement())
+  tenantId  Int
+  tenant    Tenant   @relation(fields: [tenantId], references: [id])
+  nombre    String
+  direccion String?
+  telefono  String?
+  activa    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@index([tenantId])
+}
+
+// =====================
+// Devoluciones y Cambios (Rubro Ropa)
+// =====================
+
+enum TipoResolucion {
+  devolucion_dinero   // cliente devuelve prenda y recibe dinero
+  cambio_mismo_precio // cliente cambia por misma prenda (otro talle/color), precio igual
+  cambio_mas_caro     // cliente paga diferencia
+  cambio_mas_barato   // cliente recibe diferencia (crédito o efectivo)
+}
+
+model Devolucion {
+  id              Int              @id @default(autoincrement())
+  tenantId        Int
+  ventaOrigenId   Int?             // la venta original (opcional — puede ser devolución sin ticket)
+  clienteId       Int?
+  fecha           DateTime         @default(now())
+  tipoResolucion  TipoResolucion
+  montoDevuelto   Float            @default(0) // dinero que se le da al cliente
+  montoCobrado    Float            @default(0) // dinero extra que paga el cliente
+  motivoNota      String?
+  items           DevolucionItem[]
+
+  @@index([tenantId, fecha])
+  @@index([ventaOrigenId])
+  @@index([clienteId])
+}
+
+model DevolucionItem {
+  id              Int        @id @default(autoincrement())
+  devolucionId    Int
+  devolucion      Devolucion @relation(fields: [devolucionId], references: [id], onDelete: Cascade)
+  productoId      Int
+  varianteId      Int?
+  cantidad        Int
+  precioUnitario  Float
+  rol             String     // "devuelto" (entra al stock) | "nuevo" (sale del stock en cambio)
+
+  @@index([devolucionId])
+}
+
+// =====================
+// Listas de Precios
+// =====================
+
+model ListaPrecios {
+  id          Int              @id @default(autoincrement())
+  nombre      String
+  descripcion String?
+  esDefault   Boolean          @default(false)
+  tenantId    Int
+  tenant      Tenant           @relation(fields: [tenantId], references: [id])
+  createdAt   DateTime         @default(now())
+  precios     ProductoPrecio[]
+  clientes    Cliente[]
+}
+
+model ProductoPrecio {
+  id              Int          @id @default(autoincrement())
+  productoId      Int
+  producto        Producto     @relation(fields: [productoId], references: [id], onDelete: Cascade)
+  listaPreciosId  Int
+  listaPrecios    ListaPrecios @relation(fields: [listaPreciosId], references: [id], onDelete: Cascade)
+  precio          Float
+  createdAt       DateTime     @default(now())
+
+  @@unique([productoId, listaPreciosId])
+}
