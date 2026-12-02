@@ -1,45 +1,33 @@
-const jwt = require('../services/jwt');
+const jwt = require('../lib/jwt');
 const prisma = require('../prisma/client');
 
+/** Verifica el token Bearer y carga el usuario en req.user. */
 async function authenticate(req, res, next) {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Token no proporcionado' });
+    const header = req.headers.authorization || '';
+    if (!header.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Sesión no iniciada' });
     }
 
-    const token = authHeader.split(' ')[1];
-    const payload = jwt.verify(token);
+    const payload = jwt.verify(header.slice(7));
+    if (!payload) return res.status(401).json({ error: 'Sesión expirada, volvé a ingresar' });
 
-    if (!payload) {
-      return res.status(401).json({ error: 'Token inválido o expirado' });
+    const usuario = await prisma.usuario.findUnique({ where: { id: payload.id } });
+    if (!usuario || !usuario.activo) {
+      return res.status(401).json({ error: 'Usuario inexistente o inactivo' });
     }
 
-    const { id, tenantId } = payload;
-    
-    // Si la ruta espera tenantId, verificar que coincida
-    if (req.tenantId && req.tenantId !== tenantId) {
-      return res.status(403).json({ error: 'Token no pertenece a este tenant' });
-    }
-
-    const empleado = await prisma.empleado.findUnique({ where: { id } });
-    if (!empleado || !empleado.activo) {
-      return res.status(401).json({ error: 'Usuario no encontrado o inactivo' });
-    }
-
-    req.user = empleado;
+    req.user = usuario;
     next();
   } catch (err) {
-    res.status(500).json({ error: 'Error de autenticación' });
+    next(err);
   }
 }
 
-function requireAdmin(req, res, next) {
-  if (req.user && req.user.rol === 'admin') {
-    next();
-  } else {
-    res.status(403).json({ error: 'Acceso denegado, se requiere rol admin' });
-  }
-}
+/** Restringe la ruta a ciertos roles. El admin siempre tiene acceso. */
+const requireRol = (...roles) => (req, res, next) => {
+  if (req.user.rol === 'admin' || roles.includes(req.user.rol)) return next();
+  res.status(403).json({ error: 'No tenés permisos para esta acción' });
+};
 
-module.exports = { authenticate, requireAdmin };
+module.exports = { authenticate, requireRol };

@@ -1,118 +1,58 @@
+require('dotenv').config();
+// Zona horaria del gimnasio: define qué es "hoy" para asistencias, cobros y vencimientos.
+process.env.TZ = process.env.TZ || 'America/Argentina/Buenos_Aires';
+
 const express = require('express');
 const cors = require('cors');
-require('dotenv').config();
-
 const prisma = require('./prisma/client');
+const { authenticate } = require('./middleware/auth');
+const { errorHandler } = require('./lib/http');
+
 const app = express();
 const port = process.env.PORT || 3000;
 
-// CORS: en producción usar ALLOWED_ORIGINS (lista separada por comas)
-// En desarrollo permite localhost:8080 y el devServer con HTTPS
-const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(',').map((o) => o.trim())
-  : ['http://localhost:8080', 'http://localhost:8081', 'https://localhost:8080', 'https://192.168.1.102:8080'];
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || 'http://localhost:8080,http://localhost:5173')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
 
+app.set('trust proxy', 1);
 app.use(cors({
-  origin: (origin, callback) => {
-    // Permitir requests sin Origin (ej: apps nativas, curl, Postman en dev)
-    if (!origin) return callback(null, true);
-    if (ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
-    callback(new Error(`CORS: origen no permitido — ${origin}`));
+  origin: (origin, cb) => {
+    if (!origin || ALLOWED_ORIGINS.includes(origin)) return cb(null, true);
+    cb(new Error(`CORS: origen no permitido — ${origin}`));
   },
-  credentials: true,
 }));
-app.use(express.json());
+app.use(express.json({ limit: '200kb' }));
 
-// Middleware multi-tenant
-const tenantMiddleware = require('./middleware/tenantMiddleware');
-app.use(tenantMiddleware);
+app.get('/', (req, res) => res.json({ ok: true, servicio: 'gym-api' }));
 
-// Health check
-app.get('/', (req, res) => {
-  res.status(200).json({ message: 'API funcionando' });
-});
+// Rutas públicas
+app.use('/auth', require('./routes/auth'));
+app.use('/config', require('./routes/config'));
 
-// Rutas
-const categoriasRoutes  = require('./routes/Categorias');
-const productosRoutes   = require('./routes/Productos');
-const movimientosRoutes = require('./routes/Movimientos');
-const clientesRoutes    = require('./routes/Clientes');
-const ventasRoutes      = require('./routes/Ventas');
-const cuotasRoutes      = require('./routes/Cuotas');
-const mercadoPagoRoutes = require('./routes/MercadoPago');
-const alertasRoutes     = require('./routes/Alertas');
-const estadisticasRoutes = require('./routes/Estadisticas');
-const busquedaRoutes    = require('./routes/Busqueda');
-const reposicionRoutes  = require('./routes/Reposicion');
-const pedidosRoutes     = require('./routes/Pedidos');
-const proveedoresRoutes = require('./routes/Proveedores');
-const configRoutes      = require('./routes/Config');
-const facturasRoutes    = require('./routes/Facturas');
-const chequesRoutes     = require('./routes/Cheques');
-const cajaRoutes        = require('./routes/Caja');
-const authRoutes        = require('./routes/Auth');
-const empleadosRoutes   = require('./routes/Empleados');
-const tareasRoutes           = require('./routes/Tareas');
-const gastosRoutes           = require('./routes/Gastos');
-const actividadRoutes        = require('./routes/Actividad');
-const cuentaCorrienteRoutes  = require('./routes/CuentaCorriente');
-const libroCuentasRoutes     = require('./routes/LibroCuentas');
-const onboardingRoutes       = require('./routes/Onboarding');
-const exportRoutes           = require('./routes/Export');
-const listasPreciosRoutes    = require('./routes/ListasPrecios');
-const turnosRoutes           = require('./routes/Turnos');
-const vehiculosRoutes        = require('./routes/Vehiculos');
-const ordenesRoutes          = require('./routes/Ordenes');
-const lotesRoutes            = require('./routes/Lotes');
-const sucursalesRoutes       = require('./routes/Sucursales');
-const devolucionesRoutes     = require('./routes/Devoluciones');
-const tenantsRoutes          = require('./routes/Tenants');
+// Rutas protegidas
+app.use(authenticate);
+app.use('/dashboard', require('./routes/dashboard'));
+app.use('/socios', require('./routes/socios'));
+app.use('/planes', require('./routes/planes'));
+app.use('/membresias', require('./routes/membresias'));
+app.use('/pagos', require('./routes/pagos'));
+app.use('/asistencias', require('./routes/asistencias'));
+app.use('/clases', require('./routes/clases'));
+app.use('/ejercicios', require('./routes/ejercicios'));
+app.use('/rutinas', require('./routes/rutinas'));
+app.use('/equipos', require('./routes/equipos'));
+app.use('/gastos', require('./routes/gastos'));
+app.use('/reportes', require('./routes/reportes'));
+app.use('/usuarios', require('./routes/usuarios'));
 
-app.use('/Categorias',    categoriasRoutes);
-app.use('/Productos',     productosRoutes);
-app.use('/Movimientos',   movimientosRoutes);
-app.use('/Clientes',      clientesRoutes);
-app.use('/Ventas',        ventasRoutes);
-app.use('/Cuotas',        cuotasRoutes);
-app.use('/mercadopago',   mercadoPagoRoutes);
-app.use('/Alertas',       alertasRoutes);
-app.use('/Estadisticas',  estadisticasRoutes);
-app.use('/Busqueda',      busquedaRoutes);
-app.use('/Reposicion',    reposicionRoutes);
-app.use('/Pedidos',       pedidosRoutes);
-app.use('/Proveedores',   proveedoresRoutes);
-app.use('/Config',        configRoutes);
-app.use('/Facturas',      facturasRoutes);
-app.use('/Cheques',       chequesRoutes);
-app.use('/Caja',          cajaRoutes);
-app.use('/Auth',          authRoutes);
-app.use('/Empleados',     empleadosRoutes);
-app.use('/Tareas',        tareasRoutes);
-app.use('/Gastos',          gastosRoutes);
-app.use('/Actividad',       actividadRoutes);
-app.use('/CuentaCorriente', cuentaCorrienteRoutes);
-app.use('/LibroCuentas',    libroCuentasRoutes);
-app.use('/Onboarding',      onboardingRoutes);
-app.use('/Export',          exportRoutes);
-app.use('/ListasPrecios',   listasPreciosRoutes);
-app.use('/Turnos',          turnosRoutes);
-app.use('/Vehiculos',       vehiculosRoutes);
-app.use('/Ordenes',         ordenesRoutes);
-app.use('/Lotes',           lotesRoutes);
-app.use('/Sucursales',      sucursalesRoutes);
-app.use('/Devoluciones',    devolucionesRoutes);
-app.use('/Tenants',         tenantsRoutes);
+app.use((req, res) => res.status(404).json({ error: 'Ruta no encontrada' }));
+app.use(errorHandler);
 
-// Arranque del servidor
 async function main() {
-  // Prisma conecta automaticamente al primer query,
-  // pero lo conectamos explicitamente para detectar errores de config temprano
   await prisma.$connect();
-  console.log('✅ Conectado a PostgreSQL');
-
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`🚀 Servidor corriendo en el puerto ${port}`);
-  });
+  app.listen(port, '0.0.0.0', () => console.log(`🚀 API del gimnasio en el puerto ${port}`));
 }
 
 main().catch((err) => {
